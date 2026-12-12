@@ -51,16 +51,33 @@ def app_info_localizations(client, info):
     ).get("data", [])
 
 
-def check_privacy_policy(report, client, app):
+def _unreadable(report, presubmit, check, summary):
+    """A gate that cannot look must not wave the submit through.
+
+    Outside presubmit a read error is a skip, as before. In presubmit the lane
+    obeys the exit code, so an App Store Connect 5xx or timeout on a check that
+    blocks submission is a fail: rerun the gate, do not submit blind.
+    """
+    if presubmit:
+        report.fail(check, summary,
+                    fix="App Store Connect could not be read, so this was not checked.\n"
+                        "Rerun the gate; submit only once it reads cleanly.")
+    else:
+        report.skip(check, summary)
+
+
+def check_privacy_policy(report, client, app, presubmit=False):
     """A privacy policy URL is mandatory in EVERY locale. Missing one is a 409 at submit."""
     try:
         info = editable_app_info(client, app)
         if not info:
-            report.skip("readiness.privacy_policy", "no appInfo record found")
+            _unreadable(report, presubmit, "readiness.privacy_policy",
+                        "no appInfo record found")
             return
         locs = app_info_localizations(client, info)
     except ASCError as err:
-        report.skip("readiness.privacy_policy", f"could not read app info ({err})")
+        _unreadable(report, presubmit, "readiness.privacy_policy",
+                    f"could not read app info ({err})")
         return
 
     missing = [l["attributes"].get("locale") for l in locs
@@ -114,12 +131,13 @@ def unanswered_age_rating_fields(attrs):
     return missing
 
 
-def check_age_rating(report, client, app):
+def check_age_rating(report, client, app, presubmit=False):
     """Every age-rating question must be answered, including ones Apple added recently."""
     try:
         info = editable_app_info(client, app)
         if not info:
-            report.skip("readiness.age_rating", "no appInfo record found")
+            _unreadable(report, presubmit, "readiness.age_rating",
+                        "no appInfo record found")
             return
         rating = client.get(f"/appInfos/{info['id']}/ageRatingDeclaration")
     except ASCError as err:
@@ -130,7 +148,8 @@ def check_age_rating(report, client, app):
                     "App Information. A version cannot be submitted without it.",
             )
         else:
-            report.skip("readiness.age_rating", f"could not read age rating ({err})")
+            _unreadable(report, presubmit, "readiness.age_rating",
+                        f"could not read age rating ({err})")
         return
 
     attrs = (rating.get("data") or {}).get("attributes") or {}
@@ -264,7 +283,7 @@ def check_review_details(report, client, version):
         report.warn("readiness.review_details.contact", "no review contact email set")
 
 
-def check_iaps(report, client, app, version, with_iaps=False):
+def check_iaps(report, client, app, version, with_iaps=False, presubmit=False):
     """In-app purchases must be submitted alongside the binary, in a valid state.
 
     with_iaps: the caller's submission will carry every unapproved in-app
@@ -280,7 +299,8 @@ def check_iaps(report, client, app, version, with_iaps=False):
                 f"/subscriptionGroups/{group['id']}/subscriptions?limit=200"
             ).get("data", []))
     except ASCError as err:
-        report.skip("readiness.iap", f"could not read in-app purchases ({err})")
+        _unreadable(report, presubmit, "readiness.iap",
+                    f"could not read in-app purchases ({err})")
         return
 
     check_iap_submission(report, iaps, subs, version, with_iaps)
@@ -519,13 +539,13 @@ def check_export_compliance(report, client, version):
         report.ok("readiness.export_compliance", "export compliance declared (exempt)")
 
 
-def run(report, client, app, version, with_iaps=False):
-    check_privacy_policy(report, client, app)
-    check_age_rating(report, client, app)
+def run(report, client, app, version, with_iaps=False, presubmit=False):
+    check_privacy_policy(report, client, app, presubmit=presubmit)
+    check_age_rating(report, client, app, presubmit=presubmit)
     check_name_subtitle(report, client, app)
     if version:
         check_review_details(report, client, version)
-        check_iaps(report, client, app, version, with_iaps=with_iaps)
+        check_iaps(report, client, app, version, with_iaps=with_iaps, presubmit=presubmit)
         check_export_compliance(report, client, version)
     # Last: it reports agreement errors seen by every request above.
     check_agreements(report, client, app, version)
