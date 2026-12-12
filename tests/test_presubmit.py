@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from appstore_doctor import __main__ as cli
 from appstore_doctor.asc import ASCError, Client
 from appstore_doctor.checks import listing, readiness
-from appstore_doctor.report import Report, OK, WARN, FAIL
+from appstore_doctor.report import Report, OK, WARN, FAIL, SKIP
 
 from tests.test_checks import FakeClient, status_of, version
 
@@ -300,6 +300,41 @@ class TestPresubmitCli(unittest.TestCase):
         self.assertEqual(code, 1)
         failed = {f["check"] for f in data["findings"] if f["status"] == "fail"}
         self.assertEqual(failed, {"readiness.age_rating"})
+
+
+class TestPresubmitCannotPassBlind(unittest.TestCase):
+    """A 5xx or timeout while reading must stop a presubmit, not skip quietly."""
+
+    APP = {"id": "222"}
+
+    def _client(self):
+        return FakeClient({
+            "/apps/222/appInfos": ASCError("503 on /apps/222/appInfos: Service Unavailable"),
+            "/apps/222/inAppPurchasesV2": ASCError("500 on /apps/222/inAppPurchasesV2"),
+        })
+
+    def _status(self, presubmit):
+        report = Report()
+        client = self._client()
+        readiness.check_privacy_policy(report, client, self.APP, presubmit=presubmit)
+        readiness.check_age_rating(report, client, self.APP, presubmit=presubmit)
+        readiness.check_iaps(report, client, self.APP, version(), presubmit=presubmit)
+        return {c: status_of(report, c) for c in
+                ("readiness.privacy_policy", "readiness.age_rating", "readiness.iap")}
+
+    def test_presubmit_fails_each_unreadable_check(self):
+        self.assertEqual(set(self._status(True).values()), {FAIL})
+
+    def test_plain_run_still_skips(self):
+        self.assertEqual(set(self._status(False).values()), {SKIP})
+
+    def test_missing_app_info_record_fails_in_presubmit(self):
+        report = Report()
+        client = FakeClient({"/apps/222/appInfos": {"data": []}})
+        readiness.check_privacy_policy(report, client, self.APP, presubmit=True)
+        readiness.check_age_rating(report, client, self.APP, presubmit=True)
+        self.assertEqual(status_of(report, "readiness.privacy_policy"), FAIL)
+        self.assertEqual(status_of(report, "readiness.age_rating"), FAIL)
 
 
 if __name__ == "__main__":
