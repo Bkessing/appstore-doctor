@@ -103,7 +103,8 @@ def main(argv=None):
                 else:
                     _asc["client"], _asc["app"] = client, app
                     version = listing.run(report, client, app, presubmit=args.presubmit)
-                    readiness.run(report, client, app, version, with_iaps=args.with_iaps)
+                    readiness.run(report, client, app, version, with_iaps=args.with_iaps,
+                                  presubmit=args.presubmit)
                     if not args.presubmit:
                         surfaces.run(report, client, app)
             except MissingCredentials as err:

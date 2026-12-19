@@ -90,6 +90,11 @@ appstore-doctor --bundle com.acme.app --presubmit --with-iaps   # the submit car
 [ios-release-kit](https://github.com/Bkessing/ios-release-kit)'s submit lanes run
 this before they submit, and stop on a failure.
 
+In this mode a check that cannot read App Store Connect (a 5xx, a timeout, no
+app info record) fails instead of being skipped, so a flaky API never waves a
+submit through: rerun the gate. Agreements are a reminder only; the API cannot
+read them, so the hard stop for an unsigned agreement is the submit itself.
+
 ## With Claude Code
 
 There's a skill in `skills/appstore-doctor/`. Copy it into your skills
