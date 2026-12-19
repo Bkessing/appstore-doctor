@@ -8,6 +8,7 @@ Everything here was confirmed readable against the live API before it was
 written; checks are not speculative.
 """
 
+import datetime
 import re
 
 from ..asc import ASCError
@@ -117,6 +118,17 @@ AGE_RATING_OPTIONAL = {
 }
 # Follow-up questions: required only when the parent answer is true.
 AGE_RATING_FOLLOW_UPS = {"socialMediaAgeRestricted": "socialMedia"}
+# Questions Apple added with a deadline. Until the date a null answer is still
+# accepted (Lab Tycoon 1.3.4 went through review on 2026-12-18 with both null),
+# so the check warns; from the date it blocks. hq #373.
+AGE_RATING_DUE = {
+    "datingAndRelationships": datetime.date(2027, 1, 12),
+    "sharedLocation": datetime.date(2027, 1, 12),
+}
+
+
+def _today():
+    return datetime.date.today()
 
 
 def unanswered_age_rating_fields(attrs):
@@ -159,7 +171,10 @@ def check_age_rating(report, client, app, presubmit=False):
         report.warn("readiness.age_rating", "age rating declaration is empty")
         return
 
-    missing = unanswered_age_rating_fields(attrs)
+    today = _today()
+    unanswered = unanswered_age_rating_fields(attrs)
+    missing = [k for k in unanswered if k not in AGE_RATING_DUE or today >= AGE_RATING_DUE[k]]
+    not_yet_due = [k for k in unanswered if k not in missing]
     if missing:
         report.fail(
             "readiness.age_rating",
@@ -169,7 +184,22 @@ def check_age_rating(report, client, app, presubmit=False):
             fix="Answer each one in App Store Connect > App Information > Age Rating, or\n"
                 "PATCH /v1/ageRatingDeclarations/<id>. Each answer is a statement to\n"
                 "Apple about the app: decide it from what the app does, never by default.",
-            data={"unanswered": missing, "attributes": attrs},
+            data={"unanswered": missing, "not_yet_due": not_yet_due, "attributes": attrs},
+        )
+        return
+    if not_yet_due:
+        due = min(AGE_RATING_DUE[k] for k in not_yet_due)
+        report.warn(
+            "readiness.age_rating",
+            f"{len(not_yet_due)} new age-rating question(s) unanswered, required from "
+            f"{due.isoformat()}: {', '.join(not_yet_due)}",
+            detail="Apple still accepts a null answer before that date; from it, a\n"
+                   "submission with these unanswered is refused.",
+            fix="Answer each one in App Store Connect > App Information > Age Rating\n"
+                "before the date. Each answer is a statement to Apple about the app:\n"
+                "decide it from what the app does, never by default.",
+            data={"unanswered": [], "not_yet_due": not_yet_due, "due": due.isoformat(),
+                  "attributes": attrs},
         )
         return
 

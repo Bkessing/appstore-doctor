@@ -10,6 +10,7 @@ real run when one is available.
 Run with: python3 -m unittest discover tests
 """
 
+import datetime
 import io
 import json
 import os
@@ -102,6 +103,37 @@ class TestAgeRatingAnswers(unittest.TestCase):
         self.assertEqual(readiness.unanswered_age_rating_fields(
             {"socialMedia": True, "socialMediaAgeRestricted": None}),
             ["socialMediaAgeRestricted"])
+
+    def _dated(self, today):
+        rec = fixture("mint-1.1-privacy-urls.json")
+        report = Report()
+        client = RecordedClient(rec)
+        real_get = client.get
+
+        def get(path, *a, **kw):
+            body = real_get(path, *a, **kw)
+            if path.endswith("/ageRatingDeclaration"):
+                body = json.loads(json.dumps(body))
+                body["data"]["attributes"].update(
+                    {"datingAndRelationships": None, "sharedLocation": None})
+            return body
+        client.get = get
+        with mock.patch.object(readiness, "_today", return_value=today):
+            readiness.check_age_rating(report, client, rec["app"])
+        return finding(report, "readiness.age_rating")
+
+    def test_2027_questions_warn_before_the_deadline(self):
+        # Mac verify 2026-12-19 (ios-release-kit#3): both null on every live app,
+        # and Apple accepted Lab Tycoon 1.3.4 that way on 12-18.
+        f = self._dated(datetime.date(2026, 12, 19))
+        self.assertEqual(f.status, WARN)
+        self.assertEqual(f.data["not_yet_due"], ["datingAndRelationships", "sharedLocation"])
+        self.assertIn("2027-01-12", f.summary)
+
+    def test_2027_questions_fail_from_the_deadline(self):
+        f = self._dated(datetime.date(2027, 1, 12))
+        self.assertEqual(f.status, FAIL)
+        self.assertEqual(f.data["unanswered"], ["datingAndRelationships", "sharedLocation"])
 
     def test_a_brand_new_question_is_caught(self):
         # The next question Apple adds will look exactly like this.
