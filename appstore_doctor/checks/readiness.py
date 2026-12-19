@@ -88,7 +88,10 @@ def check_privacy_policy(report, client, app):
 # Age-rating attributes that are legitimately null on a complete declaration:
 # overrides, the kids band, an optional info URL, fields Apple has retired, and
 # the Korea GRAC rating number (null on all three apps Apple accepted for review
-# on 2026-11-18: CardHabit 2.0, Mint Condition 1.1, Lab Tycoon 1.1).
+# on 2026-11-18: CardHabit 2.0, Mint Condition 1.1, Lab Tycoon 1.1), plus
+# `datingAndRelationships` and `sharedLocation` (null on all four apps on
+# 2026-12-19; Lab Tycoon 1.3.4 went through review on 2026-12-18 and CardHabit
+# 2.0.1 is live with both null).
 # Everything else that is null is a question nobody answered, and a NEW question
 # from Apple shows up exactly that way: `socialMedia` arrived in late Oct 2026
 # as a null field and blocked CardHabit 2.0's submit on 2026-11-18 with an
@@ -96,7 +99,7 @@ def check_privacy_policy(report, client, app):
 AGE_RATING_OPTIONAL = {
     "kidsAgeBand", "ageRatingOverride", "ageRatingOverrideV2", "koreaAgeRatingOverride",
     "developerAgeRatingInfoUrl", "seventeenPlus", "gamblingAndContests",
-    "gracRatingClassificationNumber",
+    "gracRatingClassificationNumber", "datingAndRelationships", "sharedLocation",
 }
 # Follow-up questions: required only when the parent answer is true.
 AGE_RATING_FOLLOW_UPS = {"socialMediaAgeRestricted": "socialMedia"}

@@ -96,6 +96,17 @@ class TestAgeRatingAnswers(unittest.TestCase):
         self.assertEqual(readiness.unanswered_age_rating_fields(
             {"socialMedia": False, "gracRatingClassificationNumber": None}), [])
 
+    def test_dating_and_shared_location_null_is_not_a_question(self):
+        # Mac read 2026-12-19 (ios-release-kit#3): null on Lab Tycoon, Mint,
+        # CardHabit and Sneaker Drop Empire; Lab Tycoon 1.3.4 passed review
+        # on 2026-12-18 and CardHabit 2.0.1 is live with both null.
+        attrs = {"socialMedia": False, "datingAndRelationships": None,
+                 "sharedLocation": None, "gracRatingClassificationNumber": None}
+        self.assertEqual(readiness.unanswered_age_rating_fields(attrs), [])
+        # A genuinely missing answer next to them is still caught.
+        attrs["socialMedia"] = None
+        self.assertEqual(readiness.unanswered_age_rating_fields(attrs), ["socialMedia"])
+
     def test_follow_up_required_only_when_parent_is_yes(self):
         self.assertEqual(readiness.unanswered_age_rating_fields(
             {"socialMedia": False, "socialMediaAgeRestricted": None}), [])
