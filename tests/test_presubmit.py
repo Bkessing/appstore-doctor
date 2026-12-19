@@ -433,3 +433,44 @@ class TestPrivacyEvents(unittest.TestCase):
         with open(self.manifest, "wb") as handle:
             plistlib.dump(["not", "a", "dict"], handle)
         self.assertEqual(status_of(self._run(), "project.privacy_events"), FAIL)
+
+
+class TestPrivacyLeftoverManifest(unittest.TestCase):
+    """A full manifest in a dead folder must not hide a thin one in the app (hq #373 R1)."""
+
+    def setUp(self):
+        import plistlib
+        import shutil
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.app = os.path.join(self.tmp, "game")
+        shutil.copytree(TestPrivacyEvents.LAB, self.app)
+        thin = os.path.join(self.app, "Sources", "App", "PrivacyInfo.xcprivacy")
+        with open(thin, "rb") as handle:
+            data = plistlib.load(handle)
+        full = dict(data)
+        full["NSPrivacyCollectedDataTypes"] = list(data["NSPrivacyCollectedDataTypes"]) + [
+            {"NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypePurchaseHistory"}]
+        dead = os.path.join(self.tmp, "OldApp")
+        os.makedirs(dead)
+        with open(os.path.join(dead, "PrivacyInfo.xcprivacy"), "wb") as handle:
+            plistlib.dump(full, handle)
+
+    def _run(self, root):
+        from appstore_doctor.checks import project
+        r = Report()
+        project.check_privacy_events(r, root)
+        return r
+
+    def test_app_folder_as_root_fails_on_thin_manifest(self):
+        r = self._run(self.app)
+        self.assertEqual(status_of(r, "project.privacy_events"), FAIL)
+        self.assertNotIn("project.privacy_manifests", {f.check for f in r.findings})
+
+    def test_repo_root_warns_and_names_both_manifests(self):
+        r = self._run(self.tmp)
+        self.assertEqual(status_of(r, "project.privacy_manifests"), WARN)
+        f = [x for x in r.findings if x.check == "project.privacy_manifests"][0]
+        self.assertIn("OldApp/PrivacyInfo.xcprivacy", f.detail)
+        self.assertIn("game/Sources/App/PrivacyInfo.xcprivacy", f.detail)

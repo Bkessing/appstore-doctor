@@ -234,6 +234,15 @@ def check_privacy_events(report, root):
     """The manifest must declare what the app's own analytics code sends."""
     manifests = [m for m in glob.glob(os.path.join(root, "**", "PrivacyInfo.xcprivacy"), recursive=True)
                  if "/Pods/" not in m and "/.build/" not in m]
+    if len(manifests) > 1:
+        # A leftover target (an old source tree, a dead extension) can declare
+        # what the shipped app does not; the union below would hide that gap.
+        report.warn(
+            "project.privacy_manifests",
+            f"{len(manifests)} privacy manifests under this folder; their declarations are added together",
+            detail="\n".join(sorted(os.path.relpath(m, root) for m in manifests)),
+            fix="Point --project at the shipped app's own folder, or delete the leftover manifest.",
+        )
     events, imports = {}, {}
     for rel, text in _app_sources(root):
         for arg in CAPTURE_CALL.findall(text):
