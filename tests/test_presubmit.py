@@ -10,6 +10,7 @@ real run when one is available.
 Run with: python3 -m unittest discover tests
 """
 
+import datetime
 import io
 import json
 import os
@@ -23,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from appstore_doctor import __main__ as cli
 from appstore_doctor.asc import ASCError, Client
 from appstore_doctor.checks import listing, readiness
-from appstore_doctor.report import Report, OK, WARN, FAIL
+from appstore_doctor.report import Report, OK, WARN, FAIL, SKIP
 
 from tests.test_checks import FakeClient, status_of, version
 
@@ -102,6 +103,37 @@ class TestAgeRatingAnswers(unittest.TestCase):
         self.assertEqual(readiness.unanswered_age_rating_fields(
             {"socialMedia": True, "socialMediaAgeRestricted": None}),
             ["socialMediaAgeRestricted"])
+
+    def _dated(self, today):
+        rec = fixture("mint-1.1-privacy-urls.json")
+        report = Report()
+        client = RecordedClient(rec)
+        real_get = client.get
+
+        def get(path, *a, **kw):
+            body = real_get(path, *a, **kw)
+            if path.endswith("/ageRatingDeclaration"):
+                body = json.loads(json.dumps(body))
+                body["data"]["attributes"].update(
+                    {"datingAndRelationships": None, "sharedLocation": None})
+            return body
+        client.get = get
+        with mock.patch.object(readiness, "_today", return_value=today):
+            readiness.check_age_rating(report, client, rec["app"])
+        return finding(report, "readiness.age_rating")
+
+    def test_2027_questions_warn_before_the_deadline(self):
+        # Mac verify 2026-12-19 (ios-release-kit#3): both null on every live app,
+        # and Apple accepted Lab Tycoon 1.3.4 that way on 12-18.
+        f = self._dated(datetime.date(2026, 12, 19))
+        self.assertEqual(f.status, WARN)
+        self.assertEqual(f.data["not_yet_due"], ["datingAndRelationships", "sharedLocation"])
+        self.assertIn("2027-01-12", f.summary)
+
+    def test_2027_questions_fail_from_the_deadline(self):
+        f = self._dated(datetime.date(2027, 1, 12))
+        self.assertEqual(f.status, FAIL)
+        self.assertEqual(f.data["unanswered"], ["datingAndRelationships", "sharedLocation"])
 
     def test_a_brand_new_question_is_caught(self):
         # The next question Apple adds will look exactly like this.
@@ -302,5 +334,175 @@ class TestPresubmitCli(unittest.TestCase):
         self.assertEqual(failed, {"readiness.age_rating"})
 
 
+class TestPresubmitCannotPassBlind(unittest.TestCase):
+    """A 5xx or timeout while reading must stop a presubmit, not skip quietly."""
+
+    APP = {"id": "222"}
+
+    def _client(self):
+        return FakeClient({
+            "/apps/222/appInfos": ASCError("503 on /apps/222/appInfos: Service Unavailable"),
+            "/apps/222/inAppPurchasesV2": ASCError("500 on /apps/222/inAppPurchasesV2"),
+        })
+
+    def _status(self, presubmit):
+        report = Report()
+        client = self._client()
+        readiness.check_privacy_policy(report, client, self.APP, presubmit=presubmit)
+        readiness.check_age_rating(report, client, self.APP, presubmit=presubmit)
+        readiness.check_iaps(report, client, self.APP, version(), presubmit=presubmit)
+        return {c: status_of(report, c) for c in
+                ("readiness.privacy_policy", "readiness.age_rating", "readiness.iap")}
+
+    def test_presubmit_fails_each_unreadable_check(self):
+        self.assertEqual(set(self._status(True).values()), {FAIL})
+
+    def test_plain_run_still_skips(self):
+        self.assertEqual(set(self._status(False).values()), {SKIP})
+
+    def test_missing_app_info_record_fails_in_presubmit(self):
+        report = Report()
+        client = FakeClient({"/apps/222/appInfos": {"data": []}})
+        readiness.check_privacy_policy(report, client, self.APP, presubmit=True)
+        readiness.check_age_rating(report, client, self.APP, presubmit=True)
+        self.assertEqual(status_of(report, "readiness.privacy_policy"), FAIL)
+        self.assertEqual(status_of(report, "readiness.age_rating"), FAIL)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPrivacyEvents(unittest.TestCase):
+    """The manifest must declare what the app's analytics code sends (hq #373)."""
+
+    LAB = os.path.join(FIXTURES, "lab-tycoon-1.1-privacy")
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.app = os.path.join(self.tmp, "app")
+        shutil.copytree(self.LAB, self.app)
+        self.manifest = os.path.join(self.app, "Sources", "App", "PrivacyInfo.xcprivacy")
+
+    def _run(self, root=None):
+        from appstore_doctor.checks import project
+        r = Report()
+        project.check_privacy_events(r, root or self.app)
+        return r
+
+    def _add_type(self, ctype):
+        import plistlib
+        with open(self.manifest, "rb") as handle:
+            data = plistlib.load(handle)
+        data["NSPrivacyCollectedDataTypes"].append({"NSPrivacyCollectedDataType": ctype})
+        with open(self.manifest, "wb") as handle:
+            plistlib.dump(data, handle)
+
+    def test_lab_tycoon_1_1_fails_on_purchase_history(self):
+        r = self._run(self.LAB)
+        self.assertEqual(status_of(r, "project.privacy_events"), FAIL)
+        f = [x for x in r.findings if x.check == "project.privacy_events"][0]
+        self.assertIn("PurchaseHistory", f.summary)
+        self.assertIn("iap_purchased", f.detail)
+        self.assertNotIn("checkout_test", f.detail)  # test code is ignored
+        self.assertEqual(f.data["missing"], ["NSPrivacyCollectedDataTypePurchaseHistory"])
+
+    def test_declared_purchase_history_passes(self):
+        self._add_type("NSPrivacyCollectedDataTypePurchaseHistory")
+        self.assertEqual(status_of(self._run(), "project.privacy_events"), OK)
+
+    def test_crash_reporter_without_crash_data_fails(self):
+        self._add_type("NSPrivacyCollectedDataTypePurchaseHistory")
+        import plistlib
+        with open(self.manifest, "rb") as handle:
+            data = plistlib.load(handle)
+        data["NSPrivacyCollectedDataTypes"] = [
+            e for e in data["NSPrivacyCollectedDataTypes"]
+            if e["NSPrivacyCollectedDataType"] != "NSPrivacyCollectedDataTypeCrashData"]
+        with open(self.manifest, "wb") as handle:
+            plistlib.dump(data, handle)
+        r = self._run()
+        self.assertEqual(status_of(r, "project.privacy_events"), FAIL)
+        self.assertIn("CrashData", [x for x in r.findings if x.check == "project.privacy_events"][0].summary)
+
+    def test_events_with_no_manifest_fail(self):
+        os.remove(self.manifest)
+        self.assertEqual(status_of(self._run(), "project.privacy_events"), FAIL)
+
+    def test_app_with_no_analytics_passes(self):
+        empty = os.path.join(self.tmp, "empty")
+        os.makedirs(empty)
+        with open(os.path.join(empty, "App.swift"), "w") as handle:
+            handle.write("struct App {}\n")
+        self.assertEqual(status_of(self._run(empty), "project.privacy_events"), OK)
+
+    def test_presubmit_runs_only_the_privacy_line(self):
+        from appstore_doctor.checks import project
+        r = Report()
+        project.run(r, self.app, presubmit=True)
+        self.assertEqual({f.check for f in r.findings}, {"project.privacy_events"})
+        self.assertEqual(r.exit_code(), 1)
+
+    def test_presubmit_missing_project_dir_fails(self):
+        from appstore_doctor.checks import project
+        r = Report()
+        project.run(r, os.path.join(self.tmp, "nope"), presubmit=True)
+        self.assertEqual(status_of(r, "project"), FAIL)
+
+    def test_ternary_event_names_are_seen(self):
+        with open(os.path.join(self.app, "Sources", "App", "Monetization.swift"), "w") as handle:
+            handle.write('func f(ok: Bool) { Analytics.capture(ok ? "purchase_completed" : "shop_closed", [:]) }\n')
+        r = self._run()
+        f = [x for x in r.findings if x.check == "project.privacy_events"][0]
+        self.assertEqual(f.status, FAIL)
+        self.assertIn("purchase_completed", f.detail)
+
+    def test_manifest_with_array_root_fails_cleanly(self):
+        import plistlib
+        with open(self.manifest, "wb") as handle:
+            plistlib.dump(["not", "a", "dict"], handle)
+        self.assertEqual(status_of(self._run(), "project.privacy_events"), FAIL)
+
+
+class TestPrivacyLeftoverManifest(unittest.TestCase):
+    """A full manifest in a dead folder must not hide a thin one in the app (hq #373 R1)."""
+
+    def setUp(self):
+        import plistlib
+        import shutil
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.app = os.path.join(self.tmp, "game")
+        shutil.copytree(TestPrivacyEvents.LAB, self.app)
+        thin = os.path.join(self.app, "Sources", "App", "PrivacyInfo.xcprivacy")
+        with open(thin, "rb") as handle:
+            data = plistlib.load(handle)
+        full = dict(data)
+        full["NSPrivacyCollectedDataTypes"] = list(data["NSPrivacyCollectedDataTypes"]) + [
+            {"NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypePurchaseHistory"}]
+        dead = os.path.join(self.tmp, "OldApp")
+        os.makedirs(dead)
+        with open(os.path.join(dead, "PrivacyInfo.xcprivacy"), "wb") as handle:
+            plistlib.dump(full, handle)
+
+    def _run(self, root):
+        from appstore_doctor.checks import project
+        r = Report()
+        project.check_privacy_events(r, root)
+        return r
+
+    def test_app_folder_as_root_fails_on_thin_manifest(self):
+        r = self._run(self.app)
+        self.assertEqual(status_of(r, "project.privacy_events"), FAIL)
+        self.assertNotIn("project.privacy_manifests", {f.check for f in r.findings})
+
+    def test_repo_root_warns_and_names_both_manifests(self):
+        r = self._run(self.tmp)
+        self.assertEqual(status_of(r, "project.privacy_manifests"), WARN)
+        f = [x for x in r.findings if x.check == "project.privacy_manifests"][0]
+        self.assertIn("OldApp/PrivacyInfo.xcprivacy", f.detail)
+        self.assertIn("game/Sources/App/PrivacyInfo.xcprivacy", f.detail)
